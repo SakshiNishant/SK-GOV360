@@ -1,0 +1,131 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status, Request
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.permissions import require_permission
+from app.core.security import hash_password
+from app.db.session import get_db
+from app.models import User, Role, UserRole
+from app.schemas.user import UserCreate, UserResponse, UserStatusUpdate
+from app.services.audit import create_audit_log
+
+router = APIRouter(prefix="/api/v1/users", tags=["User Management"])
+
+
+@router.post("/", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+def create_user(
+    request: UserCreate,
+    http_request: Request,
+    current_user: User = Depends(require_permission("users.manage")),
+    db: Session = Depends(get_db),
+):
+    role = db.get(Role, request.role_id)
+
+    if role is None:
+        raise HTTPException(status_code=404, detail="Role not found")
+
+    if role.name == "Super Admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Super Admin role cannot be assigned through this API",
+        )
+
+    user = User(
+        full_name=request.full_name.strip(),
+        username=request.username.strip(),
+        email=request.email.strip() if request.email else None,
+        mobile=request.mobile.strip() if request.mobile else None,
+        password_hash=hash_password(request.password),
+        is_active=True,
+        is_super_admin=False,
+    )
+
+    try:
+        db.add(user)
+        db.flush()
+
+        db.add(UserRole(user_id=user.id, role_id=role.id))
+        db.commit()
+        db.refresh(user)
+
+        create_audit_log(
+            db=db,
+            user_id=current_user.id,
+            action="CREATE_USER",
+            module="USER_MANAGEMENT",
+            record_id=str(user.id),
+            description=f"Created user: {user.username}",
+            ip_address=http_request.client.host if http_request.client else None,
+            request_id=getattr(http_request.state, "request_id", None),
+            user_agent=(http_request.headers.get("user-agent") or "")[:500] or None,
+        )
+
+        return user
+
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Username, email or mobile already exists",
+        )
+
+
+@router.get("/", response_model=list[UserResponse])
+def list_users(
+    current_user: User = Depends(require_permission("users.view")),
+    db: Session = Depends(get_db),
+):
+    statement = select(User).order_by(User.created_at.desc()).limit(200)
+    return db.execute(statement).scalars().all()
+
+
+@router.patch("/{user_id}/status", response_model=UserResponse)
+def update_user_status(
+    user_id: UUID,
+    request: UserStatusUpdate,
+    http_request: Request,
+    current_user: User = Depends(require_permission("users.manage")),
+    db: Session = Depends(get_db),
+):
+    user = db.get(User, user_id)
+
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if user.id == current_user.id and not request.is_active:
+        raise HTTPException(
+            status_code=400,
+            detail="You cannot deactivate your own account",
+        )
+
+    if user.is_super_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Super Admin account cannot be deactivated through this API",
+        )
+
+    old_status = user.is_active
+    user.is_active = request.is_active
+    db.commit()
+    db.refresh(user)
+
+    if old_status != user.is_active:
+        action = "ACTIVATE_USER" if user.is_active else "DEACTIVATE_USER"
+
+        create_audit_log(
+            db=db,
+            user_id=current_user.id,
+            action=action,
+            module="USER_MANAGEMENT",
+            record_id=str(user.id),
+            description=f"{action}: {user.username}",
+            ip_address=http_request.client.host if http_request.client else None,
+            request_id=getattr(http_request.state, "request_id", None),
+            user_agent=(http_request.headers.get("user-agent") or "")[:500] or None,
+
+        )
+
+    return user
