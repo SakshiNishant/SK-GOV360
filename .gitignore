@@ -13,3 +13,7 @@ logs/
 .ruff_cache/
 .idea/
 .vscode/
+
+config/google/client_secret.json
+
+config/google/token.json

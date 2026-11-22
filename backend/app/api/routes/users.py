@@ -1,4 +1,4 @@
-from uuid import UUID
+﻿from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy import select
@@ -11,6 +11,7 @@ from app.db.session import get_db
 from app.models import User, Role, UserRole
 from app.schemas.user import UserCreate, UserResponse, UserStatusUpdate
 from app.services.audit import create_audit_log
+
 
 router = APIRouter(prefix="/api/v1/users", tags=["User Management"])
 
@@ -48,8 +49,6 @@ def create_user(
         db.flush()
 
         db.add(UserRole(user_id=user.id, role_id=role.id))
-        db.commit()
-        db.refresh(user)
 
         create_audit_log(
             db=db,
@@ -61,7 +60,20 @@ def create_user(
             ip_address=http_request.client.host if http_request.client else None,
             request_id=getattr(http_request.state, "request_id", None),
             user_agent=(http_request.headers.get("user-agent") or "")[:500] or None,
+            event_category="USER_MANAGEMENT",
+            severity="INFO",
+            outcome="SUCCESS",
+            target_type="USER",
+            target_id=str(user.id),
+            after_data={
+                "username": user.username,
+                "role": role.name,
+                "is_active": True,
+            },
         )
+
+        db.commit()
+        db.refresh(user)
 
         return user
 
@@ -108,12 +120,12 @@ def update_user_status(
         )
 
     old_status = user.is_active
-    user.is_active = request.is_active
-    db.commit()
-    db.refresh(user)
+    new_status = request.is_active
 
-    if old_status != user.is_active:
-        action = "ACTIVATE_USER" if user.is_active else "DEACTIVATE_USER"
+    if old_status != new_status:
+        user.is_active = new_status
+
+        action = "ACTIVATE_USER" if new_status else "DEACTIVATE_USER"
 
         create_audit_log(
             db=db,
@@ -125,7 +137,20 @@ def update_user_status(
             ip_address=http_request.client.host if http_request.client else None,
             request_id=getattr(http_request.state, "request_id", None),
             user_agent=(http_request.headers.get("user-agent") or "")[:500] or None,
-
+            event_category="USER_MANAGEMENT",
+            severity="WARNING" if not new_status else "INFO",
+            outcome="SUCCESS",
+            target_type="USER",
+            target_id=str(user.id),
+            before_data={
+                "is_active": old_status,
+            },
+            after_data={
+                "is_active": new_status,
+            },
         )
+
+    db.commit()
+    db.refresh(user)
 
     return user

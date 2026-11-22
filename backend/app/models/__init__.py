@@ -1,4 +1,11 @@
-from app.models.identity import User, Role, Permission, UserRole
+from app.models.identity import (
+    User,
+    Role,
+    Permission,
+    UserRole,
+    TokenRevocation,
+    LoginRateLimit,
+)
 from app.models.access_control import RolePermission, AuditLog
 
 __all__ = [
@@ -6,6 +13,8 @@ __all__ = [
     "Role",
     "Permission",
     "UserRole",
+    "TokenRevocation",
+    "LoginRateLimit",
     "RolePermission",
     "AuditLog",
 ]

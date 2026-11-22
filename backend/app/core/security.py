@@ -1,5 +1,6 @@
 
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import jwt
 from pwdlib import PasswordHash
@@ -26,8 +27,10 @@ def create_access_token(
     subject: str,
     expires_delta: timedelta | None = None,
 ) -> str:
-    """Create a signed JWT access token."""
+    """Create a signed JWT access token with a unique JTI."""
+
     now = datetime.now(timezone.utc)
+
     expires = now + (
         expires_delta
         if expires_delta is not None
@@ -36,6 +39,7 @@ def create_access_token(
 
     payload = {
         "sub": subject,
+        "jti": str(uuid4()),
         "iat": now,
         "exp": expires,
         "type": "access",
@@ -50,14 +54,20 @@ def create_access_token(
 
 def decode_access_token(token: str) -> dict:
     """Verify and decode a JWT access token."""
+
     payload = jwt.decode(
         token,
         settings.JWT_SECRET_KEY,
         algorithms=[ALGORITHM],
-        options={"require": ["exp", "sub"]},
+        options={
+            "require": ["exp", "sub", "jti", "iat"],
+        },
     )
 
     if payload.get("type") != "access":
         raise jwt.InvalidTokenError("Invalid token type")
+
+    if not isinstance(payload.get("jti"), str):
+        raise jwt.InvalidTokenError("Invalid token ID")
 
     return payload

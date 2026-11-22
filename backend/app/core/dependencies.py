@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import decode_access_token
 from app.db.session import get_db
-from app.models import User
+from app.models import User, TokenRevocation
 
 
 bearer_scheme = HTTPBearer()
@@ -29,9 +29,20 @@ def get_current_user(
     try:
         token = credentials.credentials
         payload = decode_access_token(token)
+
         user_id = UUID(payload["sub"])
+        jti = payload["jti"]
 
     except (jwt.InvalidTokenError, ValueError, KeyError, TypeError):
+        raise credentials_error
+
+    revoked_token = db.execute(
+        select(TokenRevocation.id)
+        .where(TokenRevocation.jti == jti)
+        .limit(1)
+    ).scalar_one_or_none()
+
+    if revoked_token is not None:
         raise credentials_error
 
     user = db.execute(

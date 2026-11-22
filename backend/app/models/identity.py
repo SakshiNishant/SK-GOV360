@@ -3,6 +3,8 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import (
+    Index,
+    ForeignKey,
     BigInteger,
     Boolean,
     DateTime,
@@ -11,6 +13,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    Integer,
+    CheckConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -87,4 +91,99 @@ class UserRole(Base):
     )
     assigned_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+class TokenRevocation(Base):
+    __tablename__ = "token_revocations"
+
+    __table_args__ = (
+        UniqueConstraint("jti", name="uq_token_revocations_jti"),
+        Index("ix_token_revocations_user_id", "user_id"),
+        Index("ix_token_revocations_expires_at", "expires_at"),
+        {"schema": "core"},
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    jti: Mapped[str] = mapped_column(
+        String(36),
+        nullable=False,
+    )
+
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("core.users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    revoked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    reason: Mapped[str] = mapped_column(
+        String(50),
+        server_default="LOGOUT",
+        nullable=False,
+    )
+
+class LoginRateLimit(Base):
+    __tablename__ = "login_rate_limits"
+
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('IP', 'IP_IDENTITY')",
+            name="ck_login_rate_limits_scope",
+        ),
+        CheckConstraint(
+            "attempt_count >= 0",
+            name="ck_login_rate_limits_attempt_count",
+        ),
+        Index(
+            "ix_login_rate_limits_updated_at",
+            "updated_at",
+        ),
+        {"schema": "core"},
+    )
+
+    bucket_key: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+
+    scope: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+    )
+
+    attempt_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default="0",
+    )
+
+    window_started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+    blocked_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
     )
