@@ -1,4 +1,4 @@
-﻿from uuid import UUID
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy import select
@@ -11,6 +11,7 @@ from app.db.session import get_db
 from app.models import User, Role, UserRole
 from app.schemas.user import UserCreate, UserResponse, UserStatusUpdate
 from app.services.audit import create_audit_log
+from app.services.permissions import user_is_super_admin
 
 
 router = APIRouter(prefix="/api/v1/users", tags=["User Management"])
@@ -23,14 +24,25 @@ def create_user(
     current_user: User = Depends(require_permission("users.manage")),
     db: Session = Depends(get_db),
 ):
+    # Only an existing Super Admin can create users.
+    if not user_is_super_admin(db, current_user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admin can create users",
+        )
+
     role = db.get(Role, request.role_id)
 
     if role is None:
-        raise HTTPException(status_code=404, detail="Role not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Role not found",
+        )
 
+    # Super Admin cannot be assigned through normal user creation.
     if role.name == "Super Admin":
         raise HTTPException(
-            status_code=403,
+            status_code=status.HTTP_403_FORBIDDEN,
             detail="Super Admin role cannot be assigned through this API",
         )
 
@@ -48,7 +60,12 @@ def create_user(
         db.add(user)
         db.flush()
 
-        db.add(UserRole(user_id=user.id, role_id=role.id))
+        db.add(
+            UserRole(
+                user_id=user.id,
+                role_id=role.id,
+            )
+        )
 
         create_audit_log(
             db=db,
@@ -57,9 +74,19 @@ def create_user(
             module="USER_MANAGEMENT",
             record_id=str(user.id),
             description=f"Created user: {user.username}",
-            ip_address=http_request.client.host if http_request.client else None,
-            request_id=getattr(http_request.state, "request_id", None),
-            user_agent=(http_request.headers.get("user-agent") or "")[:500] or None,
+            ip_address=(
+                http_request.client.host
+                if http_request.client
+                else None
+            ),
+            request_id=getattr(
+                http_request.state,
+                "request_id",
+                None,
+            ),
+            user_agent=(
+                http_request.headers.get("user-agent") or ""
+            )[:500] or None,
             event_category="USER_MANAGEMENT",
             severity="INFO",
             outcome="SUCCESS",
@@ -69,6 +96,7 @@ def create_user(
                 "username": user.username,
                 "role": role.name,
                 "is_active": True,
+                "is_super_admin": False,
             },
         )
 
@@ -79,8 +107,9 @@ def create_user(
 
     except IntegrityError:
         db.rollback()
+
         raise HTTPException(
-            status_code=409,
+            status_code=status.HTTP_409_CONFLICT,
             detail="Username, email or mobile already exists",
         )
 
@@ -90,7 +119,12 @@ def list_users(
     current_user: User = Depends(require_permission("users.view")),
     db: Session = Depends(get_db),
 ):
-    statement = select(User).order_by(User.created_at.desc()).limit(200)
+    statement = (
+        select(User)
+        .order_by(User.created_at.desc())
+        .limit(200)
+    )
+
     return db.execute(statement).scalars().all()
 
 
@@ -105,17 +139,25 @@ def update_user_status(
     user = db.get(User, user_id)
 
     if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found",
+        )
 
+    # Prevent self-deactivation.
     if user.id == current_user.id and not request.is_active:
         raise HTTPException(
-            status_code=400,
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail="You cannot deactivate your own account",
         )
 
-    if user.is_super_admin:
+    # Protect Super Admin using both role and Boolean flag.
+    if (
+        user.is_super_admin
+        or user_is_super_admin(db, user.id)
+    ):
         raise HTTPException(
-            status_code=403,
+            status_code=status.HTTP_403_FORBIDDEN,
             detail="Super Admin account cannot be deactivated through this API",
         )
 
@@ -125,7 +167,11 @@ def update_user_status(
     if old_status != new_status:
         user.is_active = new_status
 
-        action = "ACTIVATE_USER" if new_status else "DEACTIVATE_USER"
+        action = (
+            "ACTIVATE_USER"
+            if new_status
+            else "DEACTIVATE_USER"
+        )
 
         create_audit_log(
             db=db,
@@ -134,11 +180,25 @@ def update_user_status(
             module="USER_MANAGEMENT",
             record_id=str(user.id),
             description=f"{action}: {user.username}",
-            ip_address=http_request.client.host if http_request.client else None,
-            request_id=getattr(http_request.state, "request_id", None),
-            user_agent=(http_request.headers.get("user-agent") or "")[:500] or None,
+            ip_address=(
+                http_request.client.host
+                if http_request.client
+                else None
+            ),
+            request_id=getattr(
+                http_request.state,
+                "request_id",
+                None,
+            ),
+            user_agent=(
+                http_request.headers.get("user-agent") or ""
+            )[:500] or None,
             event_category="USER_MANAGEMENT",
-            severity="WARNING" if not new_status else "INFO",
+            severity=(
+                "WARNING"
+                if not new_status
+                else "INFO"
+            ),
             outcome="SUCCESS",
             target_type="USER",
             target_id=str(user.id),
