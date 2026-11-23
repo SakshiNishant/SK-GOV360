@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.routes.audit import router as audit_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.dashboard import router as dashboard_router
+from app.api.routes.roles import router as roles_router
 from app.api.routes.users import router as users_router
 
 from app.core.config import settings
@@ -38,6 +39,7 @@ async def request_id_middleware(request: Request, call_next):
 app.include_router(audit_router)
 app.include_router(auth_router)
 app.include_router(dashboard_router)
+app.include_router(roles_router)
 app.include_router(users_router)
 
 
@@ -50,7 +52,7 @@ def health_check():
     }
 
 
-@app.get("/health/database", tags=["System"])
+@app.get("/health/database")
 def database_health():
     try:
         with engine.connect() as connection:
