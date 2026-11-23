@@ -151,11 +151,8 @@ def update_user_status(
             detail="You cannot deactivate your own account",
         )
 
-    # Protect Super Admin using both role and Boolean flag.
-    if (
-        user.is_super_admin
-        or user_is_super_admin(db, user.id)
-    ):
+    # Protect Super Admin using Role Membership as the source of truth.
+    if user_is_super_admin(db, user.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Super Admin account cannot be deactivated through this API",
