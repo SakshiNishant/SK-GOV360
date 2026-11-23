@@ -120,7 +120,7 @@ class AuditLog(Base):
 
     user_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("core.users.id", ondelete="SET NULL"),
+        ForeignKey("core.users.id", ondelete="RESTRICT"),
         nullable=True,
     )
 
