@@ -9,10 +9,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.routes.audit import router as audit_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.dashboard import router as dashboard_router
+from app.api.routes.documents import router as documents_router
 from app.api.routes.roles import router as roles_router
 from app.api.routes.users import router as users_router
 from app.api.routes.ai import router as ai_router
 from app.core.config import settings
+from app.core.request_size_limit import DocumentUploadSizeLimitMiddleware
 from app.db.session import engine
 
 
@@ -21,6 +23,9 @@ app = FastAPI(
     description="Governance and Public Service Intelligence System",
     version="1.0.0",
 )
+
+# Register before Request ID middleware so rejected requests also receive X-Request-ID.
+app.add_middleware(DocumentUploadSizeLimitMiddleware)
 
 
 @app.middleware("http")
@@ -40,6 +45,7 @@ app.include_router(audit_router)
 app.include_router(ai_router)
 app.include_router(auth_router)
 app.include_router(dashboard_router)
+app.include_router(documents_router)
 app.include_router(roles_router)
 app.include_router(users_router)
 
