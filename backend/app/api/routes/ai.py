@@ -1,4 +1,4 @@
-﻿from typing import Literal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,7 +11,7 @@ from ai_engine.core.exceptions import (
     AIUnavailableError,
     AIValidationError,
 )
-from ai_engine.core.registry import AIProviderRegistry
+from ai_engine.core.provider_setup import build_ai_registry
 from ai_engine.services.assistant import AIAssistantService
 
 from app.core.permissions import require_permission
@@ -25,9 +25,8 @@ router = APIRouter(
     tags=["AI Assistant"],
 )
 
-# Provider registration will be added only after provider adapters
-# are implemented and tested.
-ai_registry = AIProviderRegistry()
+# Register all fully configured providers only when AI is enabled.
+ai_registry = build_ai_registry()
 ai_assistant = AIAssistantService(ai_registry)
 
 
