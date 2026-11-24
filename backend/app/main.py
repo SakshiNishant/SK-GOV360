@@ -11,7 +11,7 @@ from app.api.routes.auth import router as auth_router
 from app.api.routes.dashboard import router as dashboard_router
 from app.api.routes.roles import router as roles_router
 from app.api.routes.users import router as users_router
-
+from app.api.routes.ai import router as ai_router
 from app.core.config import settings
 from app.db.session import engine
 
@@ -37,11 +37,11 @@ async def request_id_middleware(request: Request, call_next):
 
 
 app.include_router(audit_router)
+app.include_router(ai_router)
 app.include_router(auth_router)
 app.include_router(dashboard_router)
 app.include_router(roles_router)
 app.include_router(users_router)
-
 
 @app.get("/health", tags=["System"])
 def health_check():

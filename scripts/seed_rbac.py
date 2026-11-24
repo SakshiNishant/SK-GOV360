@@ -40,6 +40,11 @@ PERMISSIONS = [
     ("content.approve", "Approve content for publication"),
     ("audit.view", "View audit logs"),
     ("system.configure", "Configure system settings"),
+    ("ai.assistant.use", "Use AI assistant"),
+    ("ai.analysis.use", "Use AI analysis and insights"),
+    ("ai.research.use", "Use AI research capabilities"),
+    ("ai.report.generate", "Generate AI-assisted reports"),
+    ("ai.document.analyze", "Analyze documents using AI"),
 ]
 
 
