@@ -7,6 +7,14 @@ from app.models.identity import (
     LoginRateLimit,
 )
 from app.models.access_control import RolePermission, AuditLog
+from app.models.document import (
+    Document,
+    DocumentVersion,
+    DocumentChunk,
+    DocumentCategory,
+    DocumentTag,
+    DocumentProcessingJob,
+)
 
 __all__ = [
     "User",
@@ -17,4 +25,10 @@ __all__ = [
     "LoginRateLimit",
     "RolePermission",
     "AuditLog",
+    "Document",
+    "DocumentVersion",
+    "DocumentChunk",
+    "DocumentCategory",
+    "DocumentTag",
+    "DocumentProcessingJob",
 ]
