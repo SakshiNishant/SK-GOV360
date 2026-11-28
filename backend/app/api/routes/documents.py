@@ -26,6 +26,9 @@ from app.models import (
     User,
 )
 from app.services.audit import create_audit_log
+from app.services.document_processing.job_service import (
+    enqueue_document_processing_job,
+)
 from app.services.document_storage import (
     DocumentStorageError,
     DocumentStorageManager,
@@ -135,10 +138,19 @@ def _rollback_and_remove(
     *,
     committed: bool = False,
 ) -> None:
-    # Once the database commit succeeds, its file must not be deleted.
+    # Once commit starts, its outcome may be uncertain. Preserve the file.
     if committed:
-        logger.exception(
-            "Document transaction already committed; preserving stored file."
+        try:
+            db.rollback()
+        except Exception:
+            logger.warning(
+                "Document rollback after uncertain commit failed.",
+                exc_info=True,
+            )
+
+        logger.warning(
+            "Document commit succeeded or has an uncertain outcome; "
+            "preserving stored file."
         )
         return
 
@@ -186,7 +198,7 @@ def upload_document(
     db: Session = Depends(get_db),
 ):
     stored = None
-    committed = False
+    commit_started = False
 
     try:
         clean_title = title.strip()
@@ -233,6 +245,8 @@ def upload_document(
         )
 
         db.add(version)
+        db.flush()
+        enqueue_document_processing_job(db=db, version=version)
 
         _record_document_audit(
             db=db,
@@ -249,22 +263,25 @@ def upload_document(
             },
         )
 
-        db.commit()
-        committed = True
         db.refresh(document)
         db.refresh(version)
 
-        return {
+        response_data = {
             "message": "Document uploaded successfully.",
             "document": _document_data(document),
             "version": _version_data(version),
         }
 
+        commit_started = True
+        db.commit()
+
+        return response_data
+
     except HTTPException:
         _rollback_and_remove(
             db,
             stored.storage_key if stored else None,
-            committed=committed,
+            committed=commit_started,
         )
         raise
 
@@ -272,7 +289,7 @@ def upload_document(
         _rollback_and_remove(
             db,
             stored.storage_key if stored else None,
-            committed=committed,
+            committed=commit_started,
         )
         raise HTTPException(
             status_code=400,
@@ -283,7 +300,7 @@ def upload_document(
         _rollback_and_remove(
             db,
             stored.storage_key if stored else None,
-            committed=committed,
+            committed=commit_started,
         )
         raise HTTPException(
             status_code=500,
@@ -308,7 +325,7 @@ def upload_document_version(
     db: Session = Depends(get_db),
 ):
     stored = None
-    committed = False
+    commit_started = False
 
     try:
         original_filename = _safe_filename(file.filename)
@@ -361,6 +378,8 @@ def upload_document_version(
 
         document.updated_by = current_user.id
         db.add(version)
+        db.flush()
+        enqueue_document_processing_job(db=db, version=version)
 
         _record_document_audit(
             db=db,
@@ -377,20 +396,23 @@ def upload_document_version(
             },
         )
 
-        db.commit()
-        committed = True
         db.refresh(version)
 
-        return {
+        response_data = {
             "message": "Document version uploaded successfully.",
             "version": _version_data(version),
         }
+
+        commit_started = True
+        db.commit()
+
+        return response_data
 
     except HTTPException:
         _rollback_and_remove(
             db,
             stored.storage_key if stored else None,
-            committed=committed,
+            committed=commit_started,
         )
         raise
 
@@ -398,7 +420,7 @@ def upload_document_version(
         _rollback_and_remove(
             db,
             stored.storage_key if stored else None,
-            committed=committed,
+            committed=commit_started,
         )
         raise HTTPException(
             status_code=400,
@@ -409,7 +431,7 @@ def upload_document_version(
         _rollback_and_remove(
             db,
             stored.storage_key if stored else None,
-            committed=committed,
+            committed=commit_started,
         )
         raise HTTPException(
             status_code=500,

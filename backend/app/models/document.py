@@ -116,7 +116,14 @@ class DocumentVersion(Base):
         UniqueConstraint("storage_key", name="uq_knowledge_version_storage_key"),
         CheckConstraint("version_number >= 1", name="ck_knowledge_version_number"),
         CheckConstraint("file_size_bytes > 0", name="ck_knowledge_version_file_size"),
-        CheckConstraint("length(sha256) = 64", name="ck_knowledge_version_sha256"),
+        CheckConstraint(
+            "length(sha256) = 64",
+            name="ck_knowledge_version_sha256",
+        ),
+        CheckConstraint(
+            "sha256 ~ '^[0-9a-f]{64}$'",
+            name="ck_knowledge_version_sha256_format",
+        ),
         CheckConstraint(
             "processing_status IN ('pending', 'processing', 'completed', 'failed')",
             name="ck_knowledge_version_processing_status",
@@ -164,6 +171,7 @@ class DocumentChunk(Base):
         ),
         CheckConstraint("chunk_index >= 0", name="ck_knowledge_chunk_index"),
         CheckConstraint("token_count >= 0", name="ck_knowledge_chunk_token_count"),
+        CheckConstraint("content_hash ~ '^[0-9a-f]{64}$'", name="ck_knowledge_chunk_content_hash"),
         CheckConstraint(
             "page_start IS NULL OR page_start >= 1",
             name="ck_knowledge_chunk_page_start",
@@ -247,8 +255,20 @@ class DocumentProcessingJob(Base):
             name="ck_knowledge_jobs_status",
         ),
         CheckConstraint("attempts >= 0", name="ck_knowledge_jobs_attempts"),
+        CheckConstraint("max_attempts >= 1", name="ck_knowledge_jobs_max_attempts"),
+        CheckConstraint(
+            "lease_generation >= 0",
+            name="ck_knowledge_jobs_lease_generation",
+        ),
+        UniqueConstraint(
+            "document_version_id",
+            "job_type",
+            name="uq_knowledge_job_version_type",
+        ),
         Index("ix_knowledge_jobs_status_created", "status", "created_at"),
         Index("ix_knowledge_jobs_version_id", "document_version_id"),
+        Index("ix_knowledge_jobs_retry", "status", "next_retry_at", "created_at"),
+        Index("ix_knowledge_jobs_lease", "status", "lease_expires_at"),
         {"schema": "knowledge"},
     )
 
@@ -264,24 +284,54 @@ class DocumentProcessingJob(Base):
     )
     job_type: Mapped[str] = mapped_column(String(50), nullable=False)
     status: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="queued",
+        String(20),
+        nullable=False,
+        default="queued",
         server_default=text("'queued'"),
     )
     attempts: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default=text("0")
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
     )
     error_code: Mapped[str | None] = mapped_column(String(100))
     error_message: Mapped[str | None] = mapped_column(Text)
     processing_metadata: Mapped[dict] = mapped_column(
-        JSONB, nullable=False, default=dict,
+        JSONB,
+        nullable=False,
+        default=dict,
         server_default=text("'{}'::jsonb"),
     )
     started_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[object] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
     )
     updated_at: Mapped[object] = mapped_column(
-        DateTime(timezone=True), nullable=False,
-        server_default=func.now(), onupdate=func.now(),
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    worker_id: Mapped[str | None] = mapped_column(String(100))
+    lease_expires_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
+    next_retry_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
+    last_error_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
+
+    max_attempts: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=3,
+        server_default=text("3"),
+    )
+    lease_generation: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
     )

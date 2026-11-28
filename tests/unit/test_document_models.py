@@ -74,6 +74,7 @@ def test_document_constraints_are_registered():
             "ck_knowledge_chunk_page_start",
             "ck_knowledge_chunk_page_end",
             "ck_knowledge_chunk_page_range",
+            "ck_knowledge_chunk_content_hash",
         },
         "document_tags": {
             "uq_knowledge_document_normalized_tag",
@@ -82,6 +83,7 @@ def test_document_constraints_are_registered():
         "document_processing_jobs": {
             "ck_knowledge_jobs_status",
             "ck_knowledge_jobs_attempts",
+            "uq_knowledge_job_version_type",
         },
     }
 

@@ -236,5 +236,214 @@ def test_committed_upload_preserves_storage_file(monkeypatch):
         committed=True,
     )
 
-    assert db.rollback_called is False
+    assert db.rollback_called is True
     assert deleted_keys == []
+
+
+class SuccessfulUploadFakeDB:
+    def __init__(self, scalar_results=None):
+        self.scalar_results = list(scalar_results or [])
+        self.added = []
+        self.flush_count = 0
+        self.commit_called = False
+        self.rollback_called = False
+
+    def scalar(self, statement):
+        if not self.scalar_results:
+            raise AssertionError("Unexpected database scalar() call.")
+        return self.scalar_results.pop(0)
+
+    def add(self, instance):
+        self.added.append(instance)
+
+    def flush(self):
+        self.flush_count += 1
+        for instance in self.added:
+            if getattr(instance, "id", None) is None:
+                instance.id = uuid4()
+
+    def commit(self):
+        self.commit_called = True
+
+    def refresh(self, instance):
+        pass
+
+    def rollback(self):
+        self.rollback_called = True
+
+
+def _successful_upload_fakes(monkeypatch):
+    stored = SimpleNamespace(
+        storage_key="documents/test-upload.pdf",
+        mime_type="application/pdf",
+        file_size_bytes=9,
+        sha256="a" * 64,
+    )
+    enqueued_versions = []
+
+    monkeypatch.setattr(
+        documents.storage,
+        "store_file",
+        lambda **kwargs: stored,
+    )
+    monkeypatch.setattr(
+        documents,
+        "_record_document_audit",
+        lambda **kwargs: None,
+    )
+    monkeypatch.setattr(
+        documents,
+        "enqueue_document_processing_job",
+        lambda db, version: enqueued_versions.append(version),
+    )
+
+    request = SimpleNamespace(
+        client=None,
+        state=SimpleNamespace(request_id="test-request-id"),
+        headers={"user-agent": "pytest"},
+    )
+    current_user = SimpleNamespace(id=uuid4())
+
+    return stored, enqueued_versions, request, current_user
+
+
+def test_upload_document_enqueues_processing_job(monkeypatch):
+    stored, enqueued_versions, request, current_user = (
+        _successful_upload_fakes(monkeypatch)
+    )
+    db = SuccessfulUploadFakeDB()
+    upload = UploadFile(
+        filename="report.pdf",
+        file=BytesIO(b"%PDF-test"),
+        headers={"content-type": "application/pdf"},
+    )
+
+    result = documents.upload_document(
+        request=request,
+        title="Test Document",
+        description=None,
+        category_id=None,
+        file=upload,
+        current_user=current_user,
+        db=db,
+    )
+
+    assert result["message"] == "Document uploaded successfully."
+    assert result["version"]["processing_status"] == "pending"
+    assert len(enqueued_versions) == 1
+    assert str(enqueued_versions[0].document_id) == result["document"]["id"]
+    assert enqueued_versions[0].version_number == 1
+    assert enqueued_versions[0].storage_key == stored.storage_key
+    assert db.commit_called is True
+    assert db.rollback_called is False
+    assert upload.file.closed
+
+
+
+@pytest.mark.parametrize("endpoint_kind", ["document", "version"])
+@pytest.mark.parametrize("failure_kind", ["commit", "refresh"])
+def test_upload_failure_preserves_transaction_and_storage_safely(
+    monkeypatch,
+    endpoint_kind,
+    failure_kind,
+):
+    document = SimpleNamespace(
+        id=uuid4(),
+        status="draft",
+        updated_by=None,
+    )
+    stored, enqueued_versions, request, current_user = (
+        _successful_upload_fakes(monkeypatch)
+    )
+
+    class FailureDB(SuccessfulUploadFakeDB):
+        def commit(self):
+            self.commit_called = True
+            if failure_kind == "commit":
+                raise RuntimeError("Simulated commit failure.")
+
+        def refresh(self, instance):
+            if failure_kind == "refresh":
+                raise RuntimeError("Simulated refresh failure.")
+
+    db = FailureDB(scalar_results=[document, 1] if endpoint_kind == "version" else [])
+    deleted_keys = []
+    monkeypatch.setattr(
+        documents.storage,
+        "delete",
+        lambda key: deleted_keys.append(key),
+    )
+
+    upload = UploadFile(
+        filename="failure-test.pdf",
+        file=BytesIO(b"%PDF-test"),
+        headers={"content-type": "application/pdf"},
+    )
+
+    with pytest.raises(HTTPException) as error:
+        if endpoint_kind == "document":
+            documents.upload_document(
+                request=request,
+                title="Failure Test",
+                description=None,
+                category_id=None,
+                file=upload,
+                current_user=current_user,
+                db=db,
+            )
+        else:
+            documents.upload_document_version(
+                document_id=document.id,
+                request=request,
+                file=upload,
+                current_user=current_user,
+                db=db,
+            )
+
+    assert error.value.status_code == 500
+    assert db.rollback_called is True
+    assert upload.file.closed
+    assert len(enqueued_versions) == 1
+
+    if failure_kind == "commit":
+        assert db.commit_called is True
+        assert deleted_keys == []
+    else:
+        assert db.commit_called is False
+        assert deleted_keys == [stored.storage_key]
+
+def test_upload_document_version_enqueues_processing_job(monkeypatch):
+    document = SimpleNamespace(
+        id=uuid4(),
+        status="draft",
+        updated_by=None,
+    )
+    stored, enqueued_versions, request, current_user = (
+        _successful_upload_fakes(monkeypatch)
+    )
+    db = SuccessfulUploadFakeDB(scalar_results=[document, 1])
+    upload = UploadFile(
+        filename="report-v2.pdf",
+        file=BytesIO(b"%PDF-test"),
+        headers={"content-type": "application/pdf"},
+    )
+
+    result = documents.upload_document_version(
+        document_id=document.id,
+        request=request,
+        file=upload,
+        current_user=current_user,
+        db=db,
+    )
+
+    assert result["message"] == "Document version uploaded successfully."
+    assert result["version"]["version_number"] == 2
+    assert result["version"]["processing_status"] == "pending"
+    assert len(enqueued_versions) == 1
+    assert enqueued_versions[0].document_id == document.id
+    assert enqueued_versions[0].version_number == 2
+    assert enqueued_versions[0].storage_key == stored.storage_key
+    assert document.updated_by == current_user.id
+    assert db.commit_called is True
+    assert db.rollback_called is False
+    assert upload.file.closed

@@ -32,3 +32,17 @@ def get_db():
         yield db
     finally:
         db.close()
+
+# Dedicated session factory for background document workers.
+# Each worker task must create and close its own Session.
+WorkerSessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+    expire_on_commit=False,
+)
+
+
+def create_worker_session():
+    """Create an independent database session for one worker task."""
+    return WorkerSessionLocal()

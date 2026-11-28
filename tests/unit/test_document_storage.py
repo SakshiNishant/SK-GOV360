@@ -392,3 +392,43 @@ def test_rejects_reparse_point_at_storage_root(tmp_path, monkeypatch):
 
     with pytest.raises(DocumentStorageError, match="reparse points"):
         LocalStorageProvider(configured_root)
+
+
+
+@pytest.mark.parametrize(
+    "storage_key",
+    [
+        r"\\outside\\file.pdf",
+        r"\\?\\C:\\outside\\file.pdf",
+        r"C:\\outside\\file.pdf",
+        r"C:outside\\file.pdf",
+        r"documents\\2026\\11\\file.pdf",
+    ],
+)
+def test_rejects_windows_rooted_or_backslash_storage_keys(tmp_path, storage_key):
+    provider = LocalStorageProvider(tmp_path)
+
+    with pytest.raises(DocumentStorageError):
+        provider.resolve(storage_key)
+
+
+def test_rejects_duplicate_docx_zip_entries(tmp_path):
+    provider = LocalStorageProvider(tmp_path)
+    buffer = io.BytesIO()
+
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("word/document.xml", "<document>first</document>")
+        archive.writestr("word/document.xml", "<document>second</document>")
+
+    buffer.seek(0)
+
+    with pytest.raises(DocumentStorageError, match="duplicate paths"):
+        provider.store_file(
+            buffer,
+            "duplicate.docx",
+            DOCX_MIME,
+        )
+
+    assert list(tmp_path.rglob("*.docx")) == []
+    assert list(tmp_path.rglob("*.tmp")) == []

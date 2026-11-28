@@ -1,7 +1,9 @@
+from uuid import uuid4
+
 import pytest
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session
 
@@ -83,21 +85,35 @@ def postgres_session(postgres_engine):
 def postgres_context(postgres_session):
     db = postgres_session
 
-    super_admin_role = Role(
-        name="Super Admin",
-        description="PostgreSQL integration test administrator",
-        is_system_role=True,
+    # Serialize role bootstrap in case PostgreSQL tests are run in parallel.
+    db.execute(text("SELECT pg_advisory_xact_lock(720360, 2)"))
+
+    super_admin_role = db.scalar(
+        select(Role).where(Role.name == "Super Admin")
     )
+
+    if super_admin_role is None:
+        super_admin_role = Role(
+            name="Super Admin",
+            description="PostgreSQL integration test administrator",
+            is_system_role=True,
+        )
+        db.add(super_admin_role)
+        db.flush()
+    elif not super_admin_role.is_system_role:
+        raise RuntimeError(
+            "The existing Super Admin role is not marked as a system role"
+        )
 
     admin_user = User(
         full_name="PostgreSQL Test Administrator",
-        username="pg_test_admin",
+        username=f"pg_test_admin_{uuid4().hex}",
         password_hash="not-a-real-password-hash",
         is_active=True,
-        is_super_admin=True,
+        # Super Admin authority is derived from UserRole membership.
+        is_super_admin=False,
     )
 
-    db.add(super_admin_role)
     db.add(admin_user)
     db.flush()
 

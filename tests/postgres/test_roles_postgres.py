@@ -11,6 +11,7 @@ from app.models import (
     Permission,
     Role,
     RolePermission,
+    UserRole,
 )
 
 from app.services.audit import _canonical_json
@@ -224,6 +225,7 @@ def test_super_admin_role_is_protected(
     postgres_context,
 ):
     role = postgres_context["super_admin_role"]
+    original_description = role.description
 
     update_response = postgres_client.patch(
         f"/api/v1/roles/{role.id}",
@@ -239,9 +241,7 @@ def test_super_admin_role_is_protected(
 
     assert permission_response.status_code == 403
 
-    assert role.description == (
-        "PostgreSQL integration test administrator"
-    )
+    assert role.description == original_description
 
 
 def test_duplicate_role_name_returns_conflict(
@@ -338,3 +338,22 @@ def test_invalid_permission_foreign_key_is_rejected(
         db.flush()
 
     db.rollback()
+
+
+def test_postgres_context_uses_role_membership_as_super_admin_source(
+    postgres_context,
+):
+    db = postgres_context["db"]
+    admin_user = postgres_context["admin_user"]
+    super_admin_role = postgres_context["super_admin_role"]
+
+    assert admin_user.is_super_admin is False
+    assert super_admin_role.is_system_role is True
+
+    membership = db.scalar(
+        select(UserRole).where(
+            UserRole.user_id == admin_user.id,
+            UserRole.role_id == super_admin_role.id,
+        )
+    )
+    assert membership is not None

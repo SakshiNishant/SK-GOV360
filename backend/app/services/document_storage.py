@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 import os
 import re
 import stat
@@ -8,6 +8,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from pathlib import PureWindowsPath
 from typing import BinaryIO
 
 MAX_DOCUMENT_SIZE_BYTES = 25 * 1024 * 1024
@@ -253,11 +254,16 @@ class LocalStorageProvider:
                                     "DOCX archive compression ratio is unsafe."
                                 )
 
-                        names.add(normalized_name)
+                        normalized_key = normalized_name.casefold()
+                        if normalized_key in names:
+                            raise DocumentStorageError(
+                                "DOCX archive contains duplicate paths."
+                            )
+                        names.add(normalized_key)
 
                     required = {
-                        "[Content_Types].xml",
-                        "word/document.xml",
+                        "[Content_Types].xml".casefold(),
+                        "word/document.xml".casefold(),
                     }
 
                     if not required.issubset(names):
@@ -303,7 +309,12 @@ class LocalStorageProvider:
             current_directory = current_directory / part
             self._reject_symlink_components(current_directory)
 
-            current_directory.mkdir(exist_ok=True)
+            try:
+                current_directory.mkdir(exist_ok=True)
+            except OSError as exc:
+                raise DocumentStorageError(
+                    "Unable to create document storage directory."
+                ) from exc
 
             self._reject_symlink_components(current_directory)
 
@@ -363,11 +374,26 @@ class LocalStorageProvider:
             )
 
         except Exception:
-            temporary_path.unlink(missing_ok=True)
+            # Cleanup must not hide the original storage error.
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             raise
 
     def resolve(self, storage_key: str) -> Path:
         if not storage_key or "\x00" in storage_key:
+            raise DocumentStorageError("Invalid storage key.")
+
+        # Storage keys are canonical POSIX relative paths.
+        windows_path = PureWindowsPath(storage_key)
+        if (
+            "\\" in storage_key
+            or windows_path.is_absolute()
+            or windows_path.root
+            or windows_path.drive
+            or storage_key.startswith("/")
+        ):
             raise DocumentStorageError("Invalid storage key.")
 
         relative_path = Path(storage_key)
@@ -375,7 +401,8 @@ class LocalStorageProvider:
         if (
             relative_path.is_absolute()
             or relative_path.drive
-            or ".." in relative_path.parts
+            or not relative_path.parts
+            or any(part in {"", ".", ".."} for part in relative_path.parts)
         ):
             raise DocumentStorageError("Invalid storage key.")
 
