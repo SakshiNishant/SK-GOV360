@@ -52,10 +52,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -69,6 +69,16 @@ jobs:
       - name: Verify Python syntax
         run: |
           python -m compileall -q backend ai_engine tests
+
+      - name: Bootstrap required PostgreSQL schemas
+        env:
+          PGPASSWORD: ci_postgres_password
+        run: |
+          psql -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 \
+            -U postgres \
+            -d sk_gov360_test \
+            -c "CREATE SCHEMA IF NOT EXISTS core; CREATE SCHEMA IF NOT EXISTS audit;"
 
       - name: Apply migrations to isolated CI database
         run: |
