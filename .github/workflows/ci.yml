@@ -48,7 +48,7 @@ jobs:
       RATE_LIMIT_HMAC_KEY: ci-only-rate-limit-secret-not-for-production
       AI_ENABLED: "false"
       PYTHONPATH: backend
-      SK_GOV360_DOCUMENT_STORAGE: ${{ runner.temp }}/sk-gov360-document-storage
+      SK_GOV360_DOCUMENT_STORAGE: .ci-document-storage
 
     steps:
       - name: Checkout repository
