@@ -45,6 +45,8 @@ PERMISSIONS = [
     ("ai.research.use", "Use AI research capabilities"),
     ("ai.report.generate", "Generate AI-assisted reports"),
     ("ai.document.analyze", "Analyze documents using AI"),
+    ("constituency.view", "View constituencies and administrative areas"),
+    ("constituency.manage", "Create and manage constituencies and administrative areas"),
 ]
 
 

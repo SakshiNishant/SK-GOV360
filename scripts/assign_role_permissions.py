@@ -1,9 +1,15 @@
-﻿from sqlalchemy import select, delete
+import argparse
+
+from sqlalchemy import select, delete
+
 from app.db.session import SessionLocal
 from app.models import Role, Permission, RolePermission
 
+
 ROLE_PERMISSIONS = {
     "MLA / Principal Admin": [
+        "constituency.view",
+        "constituency.manage",
         "dashboard.view",
         "reports.view", "reports.create",
         "documents.view", "documents.manage",
@@ -19,6 +25,8 @@ ROLE_PERMISSIONS = {
         "ai.document.analyze",
     ],
     "PA / Office Manager": [
+        "constituency.view",
+        "constituency.manage",
         "dashboard.view", "users.view",
         "reports.view", "reports.create",
         "documents.view", "documents.manage",
@@ -31,6 +39,7 @@ ROLE_PERMISSIONS = {
         "ai.document.analyze",
     ],
     "Department Coordinator": [
+        "constituency.view",
         "dashboard.view",
         "reports.view", "reports.create",
         "documents.view", "documents.manage",
@@ -43,6 +52,7 @@ ROLE_PERMISSIONS = {
         "ai.document.analyze",
     ],
     "Research Team": [
+        "constituency.view",
         "dashboard.view",
         "reports.view", "reports.create",
         "documents.view",
@@ -71,93 +81,113 @@ ROLE_PERMISSIONS = {
         "ai.document.analyze",
     ],
     "Viewer / Auditor": [
+        "constituency.view",
         "dashboard.view",
         "reports.view",
         "audit.view",
     ],
 }
 
-db = SessionLocal()
 
-try:
-    roles = {
-        role.name: role
-        for role in db.execute(select(Role)).scalars().all()
-    }
-
-    permissions = {
-        permission.code: permission
-        for permission in db.execute(select(Permission)).scalars().all()
-    }
-
-    required_roles = ["Super Admin", *ROLE_PERMISSIONS.keys()]
-
-    missing_roles = [name for name in required_roles if name not in roles]
-    if missing_roles:
-        raise ValueError(f"Missing roles: {missing_roles}")
-
-    all_permission_codes = set()
-    for codes in ROLE_PERMISSIONS.values():
-        all_permission_codes.update(codes)
-
-    missing_permissions = all_permission_codes - set(permissions)
-    if missing_permissions:
-        raise ValueError(f"Missing permissions: {sorted(missing_permissions)}")
-
-    # Super Admin ला सर्व उपलब्ध Permissions द्या.
-    super_admin_role = roles["Super Admin"]
-    db.execute(
-        delete(RolePermission).where(
-            RolePermission.role_id == super_admin_role.id
-        )
+def main():
+    parser = argparse.ArgumentParser(
+        description="Apply SK-GOV360 role permissions."
     )
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="Destructively replace each managed role's permission matrix.",
+    )
+    args = parser.parse_args()
 
-    for permission in permissions.values():
-        db.add(
-            RolePermission(
-                role_id=super_admin_role.id,
-                permission_id=permission.id,
+    db = SessionLocal()
+
+    try:
+        roles = {
+            role.name: role
+            for role in db.execute(select(Role)).scalars().all()
+        }
+
+        permissions = {
+            permission.code: permission
+            for permission in db.execute(select(Permission)).scalars().all()
+        }
+
+        required_roles = ["Super Admin", *ROLE_PERMISSIONS.keys()]
+        missing_roles = [name for name in required_roles if name not in roles]
+        if missing_roles:
+            raise ValueError(f"Missing roles: {missing_roles}")
+
+        all_permission_codes = set()
+        for codes in ROLE_PERMISSIONS.values():
+            all_permission_codes.update(codes)
+
+        missing_permissions = all_permission_codes - set(permissions)
+        if missing_permissions:
+            raise ValueError(
+                f"Missing permissions: {sorted(missing_permissions)}"
             )
-        )
 
-    # उर्वरित सात Roles साठी ठरवलेले अधिकार लागू करा.
-    for role_name, permission_codes in ROLE_PERMISSIONS.items():
-        role = roles[role_name]
+        desired = {
+            roles["Super Admin"].id: {
+                permission.id for permission in permissions.values()
+            }
+        }
 
-        db.execute(
-            delete(RolePermission).where(
-                RolePermission.role_id == role.id
+        for role_name, codes in ROLE_PERMISSIONS.items():
+            desired[roles[role_name].id] = {
+                permissions[code].id for code in codes
+            }
+
+        for role_id, desired_permission_ids in desired.items():
+            existing_ids = set(
+                db.execute(
+                    select(RolePermission.permission_id).where(
+                        RolePermission.role_id == role_id
+                    )
+                ).scalars().all()
             )
-        )
 
-        for code in permission_codes:
-            db.add(
-                RolePermission(
-                    role_id=role.id,
-                    permission_id=permissions[code].id,
+            if args.replace:
+                db.execute(
+                    delete(RolePermission).where(
+                        RolePermission.role_id == role_id
+                    )
                 )
-            )
+                to_add = desired_permission_ids
+            else:
+                to_add = desired_permission_ids - existing_ids
 
-    db.commit()
+            for permission_id in to_add:
+                db.add(
+                    RolePermission(
+                        role_id=role_id,
+                        permission_id=permission_id,
+                    )
+                )
 
-    print("\n===== SK-GOV360 PERMISSION MATRIX =====")
+        db.commit()
 
-    for role_name in required_roles:
-        role = roles[role_name]
-        count = db.execute(
-            select(RolePermission).where(
-                RolePermission.role_id == role.id
-            )
-        ).scalars().all()
+        print("\\n===== SK-GOV360 PERMISSION MATRIX =====")
+        print("Mode:", "REPLACE" if args.replace else "ADDITIVE")
 
-        print(f"{role_name}: {len(count)} permissions")
+        for role_name in required_roles:
+            role = roles[role_name]
+            count = db.execute(
+                select(RolePermission).where(
+                    RolePermission.role_id == role.id
+                )
+            ).scalars().all()
+            print(f"{role_name}: {len(count)} permissions")
 
-    print("\nPERMISSION MATRIX APPLIED SUCCESSFULLY")
+        print("\\nPERMISSION MATRIX APPLIED SUCCESSFULLY")
 
-except Exception as error:
-    db.rollback()
-    print("ERROR:", str(error))
-    raise
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
-finally:
-    db.close()
+
+if __name__ == "__main__":
+    main()

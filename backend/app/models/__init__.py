@@ -31,4 +31,8 @@ __all__ = [
     "DocumentCategory",
     "DocumentTag",
     "DocumentProcessingJob",
+    "Constituency",
+    "ConstituencyArea",
 ]
+
+from app.models.constituency import Constituency, ConstituencyArea

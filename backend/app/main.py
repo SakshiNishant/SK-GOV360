@@ -13,6 +13,7 @@ from app.api.routes.documents import router as documents_router
 from app.api.routes.roles import router as roles_router
 from app.api.routes.users import router as users_router
 from app.api.routes.ai import router as ai_router
+from app.api.routes import constituency
 from app.core.config import settings
 from app.core.request_size_limit import DocumentUploadSizeLimitMiddleware
 from app.db.session import engine
@@ -77,3 +78,5 @@ def database_health():
                 "status": "unavailable",
             },
         )
+
+app.include_router(constituency.router)
