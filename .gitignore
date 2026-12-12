@@ -17,3 +17,6 @@ logs/
 config/google/client_secret.json
 
 config/google/token.json
+
+frontend/node_modules/
+frontend/dist/

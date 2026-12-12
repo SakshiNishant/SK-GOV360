@@ -1,0 +1,3 @@
+﻿import {afterEach,describe,expect,it,vi} from "vitest";
+import {analyticsApi} from "../api/analytics";
+describe("Analytics API",()=>{afterEach(()=>vi.unstubAllGlobals());it("requests aggregate overview without asking for raw records",async()=>{const fetchMock=vi.fn().mockResolvedValue(new Response(JSON.stringify({metrics:{office_tasks:{total:3}}}),{status:200,headers:{"content-type":"application/json"}}));vi.stubGlobal("fetch",fetchMock);await analyticsApi.overview();const [url,init]=fetchMock.mock.calls[0] as [string,RequestInit];expect(url).toBe("/api/v1/analytics/overview");expect(init.method).toBe("GET");});});

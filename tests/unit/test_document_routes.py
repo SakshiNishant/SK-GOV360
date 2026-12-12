@@ -7,6 +7,23 @@ sys.path.insert(0, "backend")
 
 from app.main import app
 from app.api.routes import documents
+from app.core.access_scope import GeographyLevel, GeographyScope, OrganizationLevel, OrganizationScope, ScopeGrant
+from app.contracts.data_access import SourceDataClassification, document_source_classification
+
+
+class FakeDocumentScopeResolver:
+    def __init__(self, grants=(), super_admin=False):
+        self.grants = grants
+        self.super_admin = super_admin
+
+    def is_super_admin(self, user_id):
+        return self.super_admin
+
+    def resolve(self, user_id):
+        return self.grants
+
+    def is_record_assigned(self, user_id, resource_type, record_id):
+        return None
 
 
 EXPECTED_OPERATIONS = {
@@ -106,6 +123,73 @@ def test_filename_is_reduced_to_safe_basename(filename, expected):
 
 def test_document_router_prefix():
     assert documents.router.prefix == "/api/v1/documents"
+
+
+def test_document_scope_requires_one_exact_combined_assignment():
+    from uuid import uuid4
+
+    constituency_id = uuid4()
+    department_id = uuid4()
+    user = SimpleNamespace(id=uuid4())
+    document = SimpleNamespace(document_metadata={
+        "access_scope": {
+            "geography": {"level": "constituency", "identifier": str(constituency_id)},
+            "organization": {"level": "department", "identifier": str(department_id)},
+        },
+        "data_classification": "unclassified",
+    }, id=uuid4())
+    split_grants = [
+        ScopeGrant(geography=GeographyScope(GeographyLevel.CONSTITUENCY, str(constituency_id))),
+        ScopeGrant(organization=OrganizationScope(OrganizationLevel.DEPARTMENT, str(department_id))),
+    ]
+
+    with pytest.raises(HTTPException) as error:
+        documents._require_document_scope(document, user, FakeDocumentScopeResolver(split_grants))
+    assert error.value.status_code == 403
+
+    matching = ScopeGrant(
+        geography=GeographyScope(GeographyLevel.CONSTITUENCY, str(constituency_id)),
+        organization=OrganizationScope(OrganizationLevel.DEPARTMENT, str(department_id)),
+    )
+    documents._require_document_scope(document, user, FakeDocumentScopeResolver([matching]))
+
+
+def test_unscoped_legacy_document_is_denied_except_to_super_admin():
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from fastapi import HTTPException
+
+    document = SimpleNamespace(document_metadata={}, id=uuid4())
+    user = SimpleNamespace(id=uuid4())
+    with pytest.raises(HTTPException) as error:
+        documents._require_document_scope(document, user, FakeDocumentScopeResolver())
+    assert error.value.status_code == 403
+
+    documents._require_document_scope(document, user, FakeDocumentScopeResolver(super_admin=True))
+
+
+def test_document_scope_query_compiles_without_database_access():
+    from sqlalchemy import select
+    from sqlalchemy.dialects import postgresql
+    from uuid import uuid4
+    from app.models import Document
+
+    grant = ScopeGrant(
+        geography=GeographyScope(GeographyLevel.CONSTITUENCY, str(uuid4())),
+        organization=OrganizationScope(OrganizationLevel.DEPARTMENT, str(uuid4())),
+    )
+    statement = documents._apply_document_list_scope(
+        select(Document), SimpleNamespace(id=uuid4()), FakeDocumentScopeResolver([grant])
+    )
+    compiled = str(statement.compile(dialect=postgresql.dialect()))
+
+    assert "document_metadata" in compiled
+    assert "->>" in compiled
+
+
+def test_document_classification_defaults_to_unclassified():
+    document = SimpleNamespace(document_metadata={})
+    assert document_source_classification(document) is SourceDataClassification.UNCLASSIFIED
 from io import BytesIO
 from types import SimpleNamespace
 from uuid import uuid4
@@ -118,6 +202,17 @@ from app.api.routes import documents
 class RollbackFailDB:
     def rollback(self):
         raise RuntimeError("Simulated rollback failure")
+
+
+class FakeSuperAdminScopeResolver:
+    def is_super_admin(self, user_id):
+        return True
+
+    def resolve(self, user_id):
+        return ()
+
+    def is_record_assigned(self, user_id, resource_type, record_id):
+        return None
 
 
 def test_archived_document_rejects_new_version(monkeypatch):
@@ -153,6 +248,7 @@ def test_archived_document_rejects_new_version(monkeypatch):
             file=upload,
             current_user=SimpleNamespace(id=uuid4()),
             db=FakeDB(),
+            scope_resolver=FakeSuperAdminScopeResolver(),
         )
 
     assert error.value.status_code == 409
@@ -323,9 +419,16 @@ def test_upload_document_enqueues_processing_job(monkeypatch):
         title="Test Document",
         description=None,
         category_id=None,
+        geography_level=None,
+        constituency_id=None,
+        geography_name=None,
+        organization_level=None,
+        department_id=None,
+        office_id=None,
         file=upload,
         current_user=current_user,
         db=db,
+        scope_resolver=FakeSuperAdminScopeResolver(),
     )
 
     assert result["message"] == "Document uploaded successfully."
@@ -387,9 +490,16 @@ def test_upload_failure_preserves_transaction_and_storage_safely(
                 title="Failure Test",
                 description=None,
                 category_id=None,
+                geography_level=None,
+                constituency_id=None,
+                geography_name=None,
+                organization_level=None,
+                department_id=None,
+                office_id=None,
                 file=upload,
                 current_user=current_user,
                 db=db,
+                scope_resolver=FakeSuperAdminScopeResolver(),
             )
         else:
             documents.upload_document_version(
@@ -398,6 +508,7 @@ def test_upload_failure_preserves_transaction_and_storage_safely(
                 file=upload,
                 current_user=current_user,
                 db=db,
+                scope_resolver=FakeSuperAdminScopeResolver(),
             )
 
     assert error.value.status_code == 500
@@ -434,6 +545,7 @@ def test_upload_document_version_enqueues_processing_job(monkeypatch):
         file=upload,
         current_user=current_user,
         db=db,
+        scope_resolver=FakeSuperAdminScopeResolver(),
     )
 
     assert result["message"] == "Document version uploaded successfully."

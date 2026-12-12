@@ -1,3 +1,5 @@
+import os
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -6,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session
+from dotenv import load_dotenv
 
 from app.core.config import settings
 from app.core.dependencies import get_current_user
@@ -53,6 +56,37 @@ def postgres_engine():
 
         yield engine
 
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def postgres_migrator_engine():
+    """Privileged test-only connection for simulating operator-owned state changes."""
+    root_dir = Path(__file__).resolve().parents[2]
+    load_dotenv(root_dir / ".env")
+    username = os.getenv("MIGRATION_DB_USER")
+    password = os.getenv("MIGRATION_DB_PASSWORD")
+    if not username or not password:
+        pytest.skip("Migration-role credentials are required for privileged state-transition tests.")
+
+    database_url = URL.create(
+        drivername="postgresql+psycopg",
+        username=username,
+        password=password,
+        host=os.getenv("DB_HOST", "127.0.0.1"),
+        port=int(os.getenv("DB_PORT", "5432")),
+        database=TEST_DATABASE_NAME,
+    )
+    engine = create_engine(database_url, pool_pre_ping=True)
+    try:
+        with engine.connect() as connection:
+            actual_database = connection.execute(
+                text("SELECT current_database()")
+            ).scalar_one()
+            if actual_database != TEST_DATABASE_NAME:
+                raise RuntimeError(f"Unsafe privileged test connection: {actual_database}")
+        yield engine
     finally:
         engine.dispose()
 

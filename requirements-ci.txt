@@ -1,6 +1,7 @@
 # CI/test dependencies for SK-GOV360.
 # This file is the reproducible dependency entry point for GitHub Actions.
 alembic>=1.14,<2
+cryptography==50.0.2
 anyio>=4.8,<5
 fastapi>=0.115,<1
 google-genai==3.6.1

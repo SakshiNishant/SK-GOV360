@@ -1,4 +1,5 @@
 ﻿from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 from fastapi import (
     APIRouter,
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, or_
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db.session import get_db
 from app.models import User, TokenRevocation
 from app.core.security import (
@@ -29,6 +31,11 @@ from app.services.login_rate_limit import (
     get_active_login_block,
     record_failed_login,
     clear_identity_login_failures,
+)
+from app.services.permissions import (
+    get_user_effective_permissions,
+    get_user_role_names,
+    user_is_super_admin,
 )
 
 
@@ -47,6 +54,24 @@ class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
+
+
+class AuthUserSummary(BaseModel):
+    id: UUID
+    full_name: str
+    username: str
+    email: str | None = None
+    mobile: str | None = None
+    is_active: bool
+    is_super_admin: bool
+
+
+class AuthMeResponse(BaseModel):
+    system: str = "SK-GOV360"
+    user: AuthUserSummary
+    roles: list[str]
+    permissions: list[str]
+    scope_assignments_enabled: bool
 
 
 @router.post("/login", response_model=LoginResponse)
@@ -295,3 +320,31 @@ def logout(
     return {
         "message": "Logout successful",
     }
+
+
+@router.get("/me", response_model=AuthMeResponse)
+def get_authenticated_profile(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    is_super_admin = user_is_super_admin(db, current_user.id)
+    roles = get_user_role_names(db, current_user.id)
+    permissions = get_user_effective_permissions(
+        db,
+        current_user.id,
+        is_super_admin=is_super_admin,
+    )
+    return AuthMeResponse(
+        user=AuthUserSummary(
+            id=current_user.id,
+            full_name=current_user.full_name,
+            username=current_user.username,
+            email=getattr(current_user, "email", None),
+            mobile=getattr(current_user, "mobile", None),
+            is_active=bool(getattr(current_user, "is_active", True)),
+            is_super_admin=is_super_admin,
+        ),
+        roles=roles,
+        permissions=permissions,
+        scope_assignments_enabled=settings.SCOPE_ASSIGNMENTS_ENABLED,
+    )

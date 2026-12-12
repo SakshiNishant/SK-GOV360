@@ -14,10 +14,25 @@ from fastapi import (
     status,
 )
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.permissions import require_permission
+from app.core.access_scope import (
+    GeographyLevel,
+    GeographyScope,
+    OrganizationLevel,
+    OrganizationScope,
+    ScopeGrant,
+    ScopeRequirement,
+)
+from app.core.scope_authorization import (
+    get_scope_resolver,
+    has_scope_administration_bypass,
+    require_scoped_access,
+    resolve_scope_grants,
+)
+from app.contracts.data_access import document_scope_requirement
 from app.db.session import get_db
 from app.models import (
     Document,
@@ -185,17 +200,126 @@ def _check_category(
         )
 
 
+def _document_scope_metadata(
+    *, geography_level, constituency_id, geography_name,
+    organization_level, department_id, office_id,
+):
+    """Normalize the existing JSON metadata access-scope shape."""
+    if geography_level is None:
+        if constituency_id is not None or geography_name is not None:
+            raise HTTPException(status_code=422, detail="Invalid document geography scope.")
+        geography = None
+    elif geography_level == GeographyLevel.CONSTITUENCY:
+        if constituency_id is None or geography_name is not None:
+            raise HTTPException(status_code=422, detail="Invalid document geography scope.")
+        geography = GeographyScope(GeographyLevel(geography_level), str(constituency_id))
+    elif geography_level in {GeographyLevel.DISTRICT, GeographyLevel.STATE}:
+        if not geography_name or constituency_id is not None:
+            raise HTTPException(status_code=422, detail="Invalid document geography scope.")
+        geography = GeographyScope(GeographyLevel(geography_level), geography_name)
+    else:
+        raise HTTPException(status_code=422, detail="Invalid document geography scope.")
+
+    if organization_level is None:
+        if department_id is not None or office_id is not None:
+            raise HTTPException(status_code=422, detail="Invalid document organization scope.")
+        organization = None
+    elif organization_level == OrganizationLevel.DEPARTMENT:
+        if department_id is None or office_id is not None:
+            raise HTTPException(status_code=422, detail="Invalid document organization scope.")
+        organization = OrganizationScope(OrganizationLevel(organization_level), str(department_id))
+    elif organization_level == OrganizationLevel.OFFICE:
+        if office_id is None or department_id is not None:
+            raise HTTPException(status_code=422, detail="Invalid document organization scope.")
+        organization = OrganizationScope(OrganizationLevel(organization_level), str(office_id))
+    else:
+        raise HTTPException(status_code=422, detail="Invalid document organization scope.")
+
+    if geography is None and organization is None:
+        return None
+    return {
+        "geography": ({"level": geography.level.value, "identifier": geography.identifier}
+                      if geography else None),
+        "organization": ({"level": organization.level.value, "identifier": organization.identifier}
+                         if organization else None),
+    }
+
+
+def _document_requirement(document: Document) -> ScopeRequirement:
+    requirement = document_scope_requirement(document)
+    if requirement is None:
+        raise HTTPException(status_code=403, detail="Access denied")
+    return requirement
+
+
+def _require_document_scope(document: Document, current_user: User, resolver) -> None:
+    if has_scope_administration_bypass(current_user.id, resolver):
+        return
+    require_scoped_access(
+        user_id=current_user.id,
+        resolver=resolver,
+        requirement=_document_requirement(document),
+    )
+
+
+def _document_scope_predicate(grant: ScopeGrant):
+    metadata = Document.document_metadata["access_scope"]
+    geo_level = metadata["geography"]["level"].as_string()
+    geo_id = metadata["geography"]["identifier"].as_string()
+    org_level = metadata["organization"]["level"].as_string()
+    org_id = metadata["organization"]["identifier"].as_string()
+    clauses = []
+    if grant.geography is None:
+        clauses.extend((geo_level.is_(None), geo_id.is_(None)))
+    else:
+        clauses.extend((
+            geo_level == grant.geography.level.value,
+            geo_id == grant.geography.identifier,
+        ))
+    if grant.organization is None:
+        clauses.extend((org_level.is_(None), org_id.is_(None)))
+    else:
+        clauses.extend((
+            org_level == grant.organization.level.value,
+            org_id == grant.organization.identifier,
+        ))
+    if grant.record_ids:
+        try:
+            clauses.append(Document.id.in_([UUID(value) for value in grant.record_ids]))
+        except ValueError:
+            return None
+    return and_(*clauses)
+
+
+def _apply_document_list_scope(statement, current_user: User, resolver):
+    if has_scope_administration_bypass(current_user.id, resolver):
+        return statement
+    grants = resolve_scope_grants(current_user.id, resolver)
+    predicates = [predicate for grant in grants
+                  if (predicate := _document_scope_predicate(grant)) is not None]
+    if not predicates:
+        raise HTTPException(status_code=403, detail="Access denied")
+    return statement.where(or_(*predicates))
+
+
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
 def upload_document(
     request: Request,
     title: str = Form(..., min_length=1, max_length=300),
     description: str | None = Form(None),
     category_id: UUID | None = Form(None),
+    geography_level: GeographyLevel | None = Form(None),
+    constituency_id: UUID | None = Form(None),
+    geography_name: str | None = Form(None, max_length=150),
+    organization_level: OrganizationLevel | None = Form(None),
+    department_id: UUID | None = Form(None),
+    office_id: UUID | None = Form(None),
     file: UploadFile = File(...),
     current_user: User = Depends(
         require_permission("documents.manage")
     ),
     db: Session = Depends(get_db),
+    scope_resolver=Depends(get_scope_resolver),
 ):
     stored = None
     commit_started = False
@@ -210,6 +334,25 @@ def upload_document(
             )
 
         original_filename = _safe_filename(file.filename)
+
+        access_scope = _document_scope_metadata(
+            geography_level=geography_level,
+            constituency_id=constituency_id,
+            geography_name=geography_name,
+            organization_level=organization_level,
+            department_id=department_id,
+            office_id=office_id,
+        )
+        if access_scope is None:
+            if not has_scope_administration_bypass(current_user.id, scope_resolver):
+                raise HTTPException(status_code=403, detail="Access denied")
+        else:
+            provisional = Document(document_metadata={
+                "access_scope": access_scope,
+                "data_classification": "unclassified",
+            })
+            _require_document_scope(provisional, current_user, scope_resolver)
+
         _check_category(db, category_id)
 
         document = Document(
@@ -220,7 +363,10 @@ def upload_document(
             status="draft",
             created_by=current_user.id,
             updated_by=current_user.id,
-            document_metadata={},
+            document_metadata={
+                "access_scope": access_scope,
+                "data_classification": "unclassified",
+            },
         )
 
         db.add(document)
@@ -323,6 +469,7 @@ def upload_document_version(
         require_permission("documents.manage")
     ),
     db: Session = Depends(get_db),
+    scope_resolver=Depends(get_scope_resolver),
 ):
     stored = None
     commit_started = False
@@ -344,6 +491,8 @@ def upload_document_version(
                 status_code=404,
                 detail="Document not found.",
             )
+
+        _require_document_scope(document, current_user, scope_resolver)
 
         if document.status == "archived":
             raise HTTPException(
@@ -450,6 +599,7 @@ def list_documents(
         require_permission("documents.view")
     ),
     db: Session = Depends(get_db),
+    scope_resolver=Depends(get_scope_resolver),
 ):
     if skip < 0 or limit < 1 or limit > 100:
         raise HTTPException(
@@ -457,13 +607,9 @@ def list_documents(
             detail="Invalid pagination values.",
         )
 
-    statement = (
-        select(Document)
-        .where(Document.status != "deleted")
-        .order_by(Document.created_at.desc())
-        .offset(skip)
-        .limit(limit)
-    )
+    statement = select(Document).where(Document.status != "deleted")
+    statement = _apply_document_list_scope(statement, current_user, scope_resolver)
+    statement = statement.order_by(Document.created_at.desc()).offset(skip).limit(limit)
 
     documents = db.execute(statement).scalars().all()
 
@@ -481,6 +627,7 @@ def get_document(
         require_permission("documents.view")
     ),
     db: Session = Depends(get_db),
+    scope_resolver=Depends(get_scope_resolver),
 ):
     document = db.scalar(
         select(Document).where(
@@ -494,6 +641,8 @@ def get_document(
             status_code=404,
             detail="Document not found.",
         )
+
+    _require_document_scope(document, current_user, scope_resolver)
 
     latest_version = db.scalar(
         select(DocumentVersion)
@@ -518,6 +667,7 @@ def list_document_versions(
         require_permission("documents.view")
     ),
     db: Session = Depends(get_db),
+    scope_resolver=Depends(get_scope_resolver),
 ):
     document = db.scalar(
         select(Document).where(
@@ -531,6 +681,8 @@ def list_document_versions(
             status_code=404,
             detail="Document not found.",
         )
+
+    _require_document_scope(document, current_user, scope_resolver)
 
     versions = db.execute(
         select(DocumentVersion)
@@ -611,6 +763,7 @@ def download_latest_document(
         require_permission("documents.view")
     ),
     db: Session = Depends(get_db),
+    scope_resolver=Depends(get_scope_resolver),
 ):
     document = db.scalar(
         select(Document).where(
@@ -624,6 +777,8 @@ def download_latest_document(
             status_code=404,
             detail="Document not found.",
         )
+
+    _require_document_scope(document, current_user, scope_resolver)
 
     version = db.scalar(
         select(DocumentVersion)
@@ -656,6 +811,7 @@ def download_specific_document_version(
         require_permission("documents.view")
     ),
     db: Session = Depends(get_db),
+    scope_resolver=Depends(get_scope_resolver),
 ):
     document = db.scalar(
         select(Document).where(
@@ -669,6 +825,8 @@ def download_specific_document_version(
             status_code=404,
             detail="Document not found.",
         )
+
+    _require_document_scope(document, current_user, scope_resolver)
 
     version = db.scalar(
         select(DocumentVersion).where(

@@ -1,0 +1,3 @@
+import {afterEach,describe,expect,it,vi} from "vitest";
+import {aiApi} from "../api/ai";
+describe("AI Situation Analysis API",()=>{afterEach(()=>vi.unstubAllGlobals());it("sends only selected news IDs and analysis language",async()=>{const fetchMock=vi.fn().mockResolvedValue(new Response(JSON.stringify({content:"Snapshot [N1]",sources:[],advisory_only:true}),{status:200,headers:{"content-type":"application/json"}}));vi.stubGlobal("fetch",fetchMock);await aiApi.situationAnalysis({news_item_ids:["news-1"],language:"mr"});const [url,init]=fetchMock.mock.calls[0] as [string,RequestInit];expect(url).toBe("/api/v1/ai/situation-analysis");expect(init.method).toBe("POST");expect(JSON.parse(String(init.body))).toEqual({news_item_ids:["news-1"],language:"mr"});});});

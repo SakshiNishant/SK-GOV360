@@ -4,6 +4,11 @@ from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.permissions import require_permission
+from app.core.access_scope import GeographyLevel, GeographyScope, ScopeRequirement, scope_matches
+from app.core.scope_authorization import (
+    get_scope_resolver, has_scope_administration_bypass,
+    require_scoped_access, resolve_scope_grants,
+)
 from app.db.session import get_db
 from app.models import User
 from app.repositories.constituency import ConstituencyRepository
@@ -71,8 +76,18 @@ def _commit_or_rollback(db: Session):
 def list_constituencies(
     service: ConstituencyService = Depends(get_service),
     current_user: User = Depends(require_permission("constituency.view")),
+    scope_resolver=Depends(get_scope_resolver),
 ):
-    return service.list()
+    if has_scope_administration_bypass(current_user.id, scope_resolver):
+        return service.list()
+    grants = resolve_scope_grants(current_user.id, scope_resolver)
+    if not any(grant.geography is not None and grant.geography.level is GeographyLevel.CONSTITUENCY
+               and grant.organization is None for grant in grants):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail="Access denied")
+    return [item for item in service.list() if scope_matches(
+        ScopeRequirement(geography=GeographyScope(GeographyLevel.CONSTITUENCY, str(item.id))), grants
+    )]
 
 
 @router.post("", response_model=ConstituencyResponse, status_code=status.HTTP_201_CREATED)
@@ -116,7 +131,10 @@ def get_constituency(
     constituency_id: UUID,
     service: ConstituencyService = Depends(get_service),
     current_user: User = Depends(require_permission("constituency.view")),
+    scope_resolver=Depends(get_scope_resolver),
 ):
+    require_scoped_access(user_id=current_user.id, resolver=scope_resolver, requirement=ScopeRequirement(
+        geography=GeographyScope(GeographyLevel.CONSTITUENCY, str(constituency_id))))
     return service.get(constituency_id)
 
 
@@ -128,8 +146,11 @@ def update_constituency(
     db: Session = Depends(get_db),
     service: ConstituencyService = Depends(get_service),
     current_user: User = Depends(require_permission("constituency.manage")),
+    scope_resolver=Depends(get_scope_resolver),
 ):
     try:
+        require_scoped_access(user_id=current_user.id, resolver=scope_resolver, requirement=ScopeRequirement(
+            geography=GeographyScope(GeographyLevel.CONSTITUENCY, str(constituency_id))))
         item = service.get(constituency_id)
 
         before_data = {
@@ -175,7 +196,10 @@ def list_areas(
     constituency_id: UUID,
     service: ConstituencyService = Depends(get_service),
     current_user: User = Depends(require_permission("constituency.view")),
+    scope_resolver=Depends(get_scope_resolver),
 ):
+    require_scoped_access(user_id=current_user.id, resolver=scope_resolver, requirement=ScopeRequirement(
+        geography=GeographyScope(GeographyLevel.CONSTITUENCY, str(constituency_id))))
     return service.list_areas(constituency_id)
 
 
@@ -186,8 +210,11 @@ def create_area(
     db: Session = Depends(get_db),
     service: ConstituencyService = Depends(get_service),
     current_user: User = Depends(require_permission("constituency.manage")),
+    scope_resolver=Depends(get_scope_resolver),
 ):
     try:
+        require_scoped_access(user_id=current_user.id, resolver=scope_resolver, requirement=ScopeRequirement(
+            geography=GeographyScope(GeographyLevel.CONSTITUENCY, str(payload.constituency_id))))
         item = service.create_area(payload, current_user.id)
         db.flush()
 

@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import select, func, text
 from sqlalchemy.orm import Session
 
+from app.contracts.audit import AuditEvent
 from app.models import AuditLog, Role, UserRole
 
 
@@ -59,6 +60,28 @@ def create_audit_log(
     after_data: dict | None = None,
     event_metadata: dict | None = None,
 ):
+    # Validate all audit callers against the shared privacy-safe contract before
+    # touching the database. Any failure propagates so the caller can roll back.
+    event = AuditEvent(
+        actor_id=user_id,
+        action=action,
+        module=module,
+        record_id=record_id,
+        description=description,
+        ip_address=ip_address,
+        request_id=request_id,
+        user_agent=(user_agent or "")[:500] or None,
+        event_category=event_category,
+        severity=severity,
+        outcome=outcome,
+        target_type=target_type,
+        target_id=target_id,
+        before_data=before_data,
+        after_data=after_data,
+        metadata=event_metadata or {},
+    )
+    user_agent = event.user_agent
+
     # Flush pending user and role changes first.
     db.flush()
 

@@ -3,6 +3,7 @@ from fastapi import Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import get_current_user
+from app.core.permission_policy import SENSITIVE_PERMISSION_CODES
 from app.db.session import get_db
 from app.models import User
 from app.services.permissions import (
@@ -18,7 +19,12 @@ def require_permission(permission_code: str):
         db: Session = Depends(get_db),
     ) -> User:
 
-        if user_is_super_admin(db, current_user.id):
+        is_super_admin = user_is_super_admin(db, current_user.id)
+
+        if (
+            is_super_admin
+            and permission_code not in SENSITIVE_PERMISSION_CODES
+        ):
             return current_user
 
         if user_has_permission(
